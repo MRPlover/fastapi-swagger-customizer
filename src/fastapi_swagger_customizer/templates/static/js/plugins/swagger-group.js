@@ -1,20 +1,16 @@
 /**
  * Обработчик для группировки тегов с точками в Swagger UI
  *
- * Исправления проблемы "не работает при 32 открытых группах":
- *  1. try/catch + console.error — видно реальную ошибку.
- *  2. safeInsertBefore — защита от NotFoundError при гонке с init().
- *  3. init() не удаляет контейнеры — устранена гонка.
- *  4. setTimeout(0) вместо requestAnimationFrame в observer.
- *  5. hasUnprocessedDotTags() — прямой обход вместо [data-tag*="."].
- *  6. data-tag НЕ переименовывается (оригинал в data-original-tag) —
- *     устранён бесконечный цикл "переименовали → Swagger UI сбросил".
- *  7. Диагностические логи (убрать после проверки).
+ * Исправления:
+ *  - Вложенные группы ищутся по data-original-tag (полное имя),
+ *    а не по data-tag (который не меняем — чтобы Swagger UI не сбрасывал).
+ *  - Отображение (span.textContent, link.href) меняется только
+ *    для тегов, которые реально перемещены в контейнер.
+ *  - processAllLevels использует data-original-tag для определения
+ *    вложенности на каждом уровне.
  */
 (function() {
     'use strict';
-
-    // ---------- Состояние ----------
 
     const containerRegistry = new Map();
     let isProcessing = false;
@@ -96,8 +92,6 @@
         return str.replace(/["\\]/g, '\\$&');
     }
 
-    // Безопасная вставка: не падает, если refNode не ребёнок parent,
-    // или если newNode уже в parent.
     function safeInsertBefore(parent, newNode, refNode) {
         if (!parent || !newNode) return false;
         if (newNode.parentNode === parent) return true;
@@ -107,6 +101,12 @@
         }
         parent.insertBefore(newNode, refNode);
         return true;
+    }
+
+    // Полное имя тега (оригинал). Если data-original-tag установлен —
+    // берём его, иначе data-tag.
+    function getOriginalTagName(tagEl) {
+        return tagEl.getAttribute('data-original-tag') || tagEl.getAttribute('data-tag') || '';
     }
 
     // ---------- Создание / преобразование контейнеров ----------
@@ -120,8 +120,6 @@
         const header = document.createElement('h3');
         header.className = 'opblock-tag no-desc';
         header.id = `operations-tag-${fullPath.replace(/\./g, '_')}`;
-        // data-tag = полное имя (не трогаем — Swagger UI его не сбрасывает,
-        // потому что мы его не переименовываем у оригинальных тегов)
         header.setAttribute('data-tag', fullPath);
         header.setAttribute('data-original-tag', fullPath);
         header.setAttribute('data-full-path', fullPath);
@@ -161,19 +159,13 @@
         return container;
     }
 
-    // Преобразование обычного тега в контейнер (in-place).
-    // ВАЖНО: data-tag НЕ меняем — оригинал сохраняем в data-original-tag.
-    // Отображение (span.textContent, link.href) — меняем.
     function convertOrdinaryToContainer(section, tagEl, fullPath, displayName, tags, isNested) {
         section.dataset.prefix = fullPath;
         section.dataset.fullPath = fullPath;
 
-        // Сохраняем оригинал, если ещё не сохранён
         if (!tagEl.getAttribute('data-original-tag')) {
             tagEl.setAttribute('data-original-tag', tagEl.getAttribute('data-tag') || fullPath);
         }
-        // data-tag оставляем как есть (полное имя) — Swagger UI его не трогает,
-        // потому что мы не переименовываем. Группировка работает по data-full-path.
         tagEl.setAttribute('data-full-path', fullPath);
 
         let count = tagEl.querySelector('small');
@@ -210,7 +202,6 @@
         section.classList.add('is-open');
         tagEl.setAttribute('data-is-open', 'true');
 
-        // Меняем только отображение
         const link = tagEl.querySelector('a.nostyle');
         if (link) {
             link.href = `#/${displayName}`;
@@ -224,8 +215,8 @@
     }
 
     // ---------- Перемещение тегов в контейнер (батч) ----------
-    // ВАЖНО: data-tag НЕ переименовываем. Меняем только отображение.
-    // Это устраняет бесконечный цикл "переименовали → Swagger UI сбросил".
+    // ВАЖНО: data-tag НЕ переименовываем. Отображение меняем только
+    // для перемещённых тегов. data-original-tag сохраняет полное имя.
 
     function moveTagsIntoContainer(tags, container) {
         const targetContent = container.querySelector('.operation-tag-content');
@@ -235,7 +226,7 @@
         for (let i = 0; i < tags.length; i++) {
             const tag = tags[i];
 
-            // Сохраняем оригинал (один раз)
+            // Сохраняем полное имя (один раз)
             if (!tag.tagEl.getAttribute('data-original-tag')) {
                 tag.tagEl.setAttribute('data-original-tag', tag.name);
             }
@@ -243,13 +234,11 @@
             // Отображаемое имя — без первого сегмента
             const displayName = tag.parts.slice(1).join('.');
 
-            // data-full-path — для навигации/поиска (не трогает Swagger UI)
+            // data-full-path — для навигации (не трогает Swagger UI)
             tag.tagEl.setAttribute('data-full-path', tag.name);
 
             // data-tag НЕ трогаем — оставляем полное имя с точкой,
             // чтобы Swagger UI не "сбрасывал" его при перерисовке.
-            // Наш observer ищет необработанные теги по data-original-tag,
-            // а не по data-tag (см. hasUnprocessedDotTags).
 
             const link = tag.tagEl.querySelector('a.nostyle');
             if (link) {
@@ -265,20 +254,13 @@
 
     // ---------- Проверка "есть ли необработанные теги" ----------
 
-    // Прямой обход .opblock-tag — надёжнее, чем [data-tag*="."].
-    // Необработанным считаем тег, у которого data-tag содержит точку
-    // И ЕЩЁ НЕ установлен data-full-path (т.е. мы его не трогали).
-    // Если data-full-path установлен — тег уже обработан (даже если
-    // data-tag всё ещё с точкой — мы его не переименовываем).
     function hasUnprocessedDotTags() {
         const tags = document.querySelectorAll('.opblock-tag');
         for (let i = 0; i < tags.length; i++) {
             const el = tags[i];
             const tagName = el.getAttribute('data-tag');
             if (!tagName || tagName.indexOf('.') === -1) continue;
-            // Если уже обработан — пропускаем
             if (el.getAttribute('data-full-path')) continue;
-            // Если это контейнер, который мы создали (data-prefix на родителе) — пропускаем
             const section = el.closest('.opblock-tag-section');
             if (section && section.dataset.prefix) continue;
             return true;
@@ -311,13 +293,11 @@
                 const tagEl = section.querySelector('.opblock-tag');
                 if (!tagEl) return;
 
-                // Пропускаем уже обработанные (data-full-path установлен)
                 if (tagEl.getAttribute('data-full-path')) return;
 
                 const tagName = tagEl.getAttribute('data-tag');
                 if (!tagName || tagName.indexOf('.') === -1) return;
 
-                // Пропускаем наши собственные контейнеры
                 if (section.dataset.prefix) return;
 
                 tagsWithDots.push({
@@ -328,9 +308,7 @@
                 });
             });
 
-            if (tagsWithDots.length === 0) {
-                return;
-            }
+            if (tagsWithDots.length === 0) return;
 
             // 2. Группируем по первому сегменту
             const groups = new Map();
@@ -345,7 +323,6 @@
                 let container = containerRegistry.get(prefix);
 
                 if (!container) {
-                    // Ищем обычный тег с таким именем (без точки)
                     const ordinary = document.querySelector(
                         `.opblock-tag[data-tag="${cssEscape(prefix)}"]`
                     );
@@ -378,7 +355,6 @@
             processAllLevels(initialContainers);
 
         } catch (e) {
-            // Видно реальную ошибку — не молчим
             console.error('processTags error:', e, e && e.stack);
         } finally {
             isProcessing = false;
@@ -392,7 +368,9 @@
         }
     }
 
-    // BFS: обрабатываем все уровни вложенности за один синхронный проход.
+    // BFS по уровням вложенности.
+    // ВАЖНО: вложенные теги ищем по data-original-tag (полное имя),
+    // а не по data-tag (который не меняем).
     function processAllLevels(initialContainers) {
         let queue = initialContainers.slice();
         const MAX_DEPTH = 20;
@@ -414,17 +392,19 @@
                     const tagEl = section.querySelector('.opblock-tag');
                     if (!tagEl) continue;
 
-                    // Пропускаем уже обработанные
+                    // Вложенный тег ещё не обработан, если data-full-path
+                    // ещё не установлен (мы его не перемещали).
                     if (tagEl.getAttribute('data-full-path')) continue;
 
-                    const tagName = tagEl.getAttribute('data-tag');
-                    if (!tagName || tagName.indexOf('.') === -1) continue;
+                    // Берём ПОЛНОЕ имя (оригинал), а не data-tag
+                    const originalName = getOriginalTagName(tagEl);
+                    if (!originalName || originalName.indexOf('.') === -1) continue;
 
                     nestedTags.push({
-                        name: tagName,
+                        name: originalName,
                         section: section,
                         tagEl: tagEl,
-                        parts: tagName.split('.')
+                        parts: originalName.split('.')
                     });
                 }
 
@@ -449,7 +429,10 @@
                         for (let j = 0; j < childSections.length; j++) {
                             const s = childSections[j];
                             const tEl = s.querySelector('.opblock-tag');
-                            if (tEl && tEl.getAttribute('data-tag') === prefix) {
+                            if (!tEl) continue;
+                            // Сравниваем по data-tag (обычный тег без точки)
+                            const tName = tEl.getAttribute('data-tag') || '';
+                            if (tName === prefix) {
                                 existingOrdinary = { section: s, tagEl: tEl };
                                 break;
                             }
@@ -491,9 +474,6 @@
 
     function init() {
         containerRegistry.clear();
-        // НЕ удаляем контейнеры — пусть processTags их переиспользует.
-        // Удаление в init() — источник гонки: если processTags уже работает,
-        // remove() вырывает узлы у него из-под ног.
         setTimeout(processTags, 0);
     }
 
@@ -503,7 +483,7 @@
         init();
     }
 
-    // ---------- MutationObserver с debounce + защитой от лавины ----------
+    // ---------- MutationObserver ----------
 
     observerTarget = document.getElementById('swagger-ui');
 
@@ -513,11 +493,7 @@
                 pendingRerun = true;
                 return;
             }
-
             if (hasUnprocessedDotTags()) {
-                // setTimeout(0), а не rAF — rAF не гарантирует выполнение,
-                // если кадр не рисуется (при 32+ открытых группах Swagger UI
-                // может занимать весь кадр).
                 setTimeout(processTags, 0);
             }
         }, 150));
