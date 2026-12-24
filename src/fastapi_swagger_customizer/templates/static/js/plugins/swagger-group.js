@@ -1,8 +1,6 @@
 /**
  * Обработчик для группировки тегов с точками в Swagger UI
  * Использует оригинальные стили и элементы Swagger UI
- *
- * ОПТИМИЗИРОВАННАЯ ВЕРСИЯ. Логика не изменена.
  */
 (function() {
     'use strict';
@@ -12,30 +10,7 @@
     // Хранилище контейнеров с полными путями
     const containerRegistry = new Map();
 
-    // ---------- Утилиты (только производительность) ----------
-
-    function directChildren(parent, predicate) {
-        const result = [];
-        for (let node = parent.firstElementChild; node; node = node.nextElementSibling) {
-            if (!predicate || predicate(node)) result.push(node);
-        }
-        return result;
-    }
-
-    function isTagSection(node) {
-        return node.classList && node.classList.contains('opblock-tag-section');
-    }
-
-    function debounce(fn, ms) {
-        let timer = null;
-        return function() {
-            clearTimeout(timer);
-            timer = setTimeout(fn, ms);
-        };
-    }
-
-    // ---------- Главная функция ----------
-
+    // Главная функция
     function processTags() {
         const tagSections = document.querySelectorAll('.opblock-tag-section');
         if (tagSections.length === 0) {
@@ -46,14 +21,14 @@
         // 1. Собираем все теги с точками
         const tagsWithDots = [];
         const ordinaryTags = [];
-
+        
         tagSections.forEach(section => {
             const tagEl = section.querySelector('.opblock-tag');
             if (!tagEl) return;
-
+            
             const tagName = tagEl.getAttribute('data-tag');
             if (!tagName) return;
-
+            
             if (tagName.includes('.')) {
                 tagsWithDots.push({
                     name: tagName,
@@ -92,7 +67,7 @@
         // 3. Обрабатываем каждую группу первого уровня
         groups.forEach((tags, prefix) => {
             let container = findContainer(prefix);
-
+            
             if (!container) {
                 const existingOrdinary = ordinaryTags.find(t => t.name === prefix);
                 if (existingOrdinary) {
@@ -100,33 +75,28 @@
                 } else {
                     container = createContainer(prefix, tags);
                     const firstTag = tags[0];
-                    if (firstTag && firstTag.section.parentNode) {
+                    if (firstTag) {
                         firstTag.section.parentNode.insertBefore(container, firstTag.section);
                     }
                 }
             }
 
-            // Перемещаем теги в контейнер (батч через DocumentFragment)
-            const targetContent = container.querySelector('.operation-tag-content');
-            if (targetContent) {
-                const fragment = document.createDocumentFragment();
-                tags.forEach(tag => {
-                    const newName = tag.parts.slice(1).join('.');
-                    tag.tagEl.setAttribute('data-tag', newName);
-
-                    const link = tag.tagEl.querySelector('a.nostyle');
-                    if (link) {
-                        link.href = `#/${newName}`;
-                        const span = link.querySelector('span');
-                        if (span) {
-                            span.textContent = newName;
-                        }
+            // Перемещаем теги в контейнер
+            tags.forEach(tag => {
+                const newName = tag.parts.slice(1).join('.');
+                tag.tagEl.setAttribute('data-tag', newName);
+                
+                const link = tag.tagEl.querySelector('a.nostyle');
+                if (link) {
+                    link.href = `#/${newName}`;
+                    const span = link.querySelector('span');
+                    if (span) {
+                        span.textContent = newName;
                     }
+                }
 
-                    fragment.appendChild(tag.section);
-                });
-                targetContent.appendChild(fragment);
-            }
+                container.querySelector('.operation-tag-content').appendChild(tag.section);
+            });
         });
 
         // 4. Последовательно обрабатываем вложенные теги
@@ -138,24 +108,23 @@
     // Последовательная обработка вложенных тегов
     function processNestedTagsSequentially() {
         console.log('🔄 Начинаем последовательную обработку вложенных тегов...');
-
+        
         // Получаем все контейнеры на текущем уровне
         const containers = document.querySelectorAll('.opblock-tag-section[data-prefix]');
         let hasNested = false;
-
+        
         containers.forEach(container => {
             const contentContainer = container.querySelector('.operation-tag-content');
             if (!contentContainer) return;
-
-            // Находим теги с точками внутри контейнера.
-            // Вместо :scope > .opblock-tag-section — прямой обход детей.
-            const sections = directChildren(contentContainer, isTagSection);
+            
+            // Находим теги с точками внутри контейнера
             const nestedTags = [];
-
+            const sections = contentContainer.querySelectorAll(':scope > .opblock-tag-section');
+            
             sections.forEach(section => {
                 const tagEl = section.querySelector('.opblock-tag');
                 if (!tagEl) return;
-
+                
                 const tagName = tagEl.getAttribute('data-tag');
                 if (!tagName || !tagName.includes('.')) return;
 
@@ -168,7 +137,7 @@
             });
 
             if (nestedTags.length === 0) return;
-
+            
             hasNested = true;
 
             // Группируем вложенные теги по первому сегменту
@@ -185,18 +154,17 @@
                 // Строим полный путь для вложенного контейнера
                 const parentFullPath = container.dataset.fullPath || container.dataset.prefix;
                 const fullPath = parentFullPath ? `${parentFullPath}.${prefix}` : prefix;
-
+                
                 console.log(`  📂 Обработка вложенной группы: "${fullPath}" (отображение: "${prefix}")`);
-
+                
                 // Ищем контейнер по полному пути
                 let nestedContainer = findContainer(fullPath);
-
+                
                 if (!nestedContainer) {
-                    // Проверяем, есть ли обычный тег с таким именем внутри.
-                    // Вместо :scope > .opblock-tag-section — прямой обход детей.
+                    // Проверяем, есть ли обычный тег с таким именем внутри
                     let existingOrdinary = null;
-                    for (let i = 0; i < sections.length; i++) {
-                        const section = sections[i];
+                    const ordinarySections = contentContainer.querySelectorAll(':scope > .opblock-tag-section');
+                    ordinarySections.forEach(section => {
                         const tagEl = section.querySelector('.opblock-tag');
                         if (tagEl) {
                             const tagName = tagEl.getAttribute('data-tag');
@@ -205,11 +173,10 @@
                                     section: section,
                                     tagEl: tagEl
                                 };
-                                break;
                             }
                         }
-                    }
-
+                    });
+                    
                     if (existingOrdinary) {
                         console.log(`    🔄 Преобразуем обычный тег "${prefix}" в контейнер "${fullPath}"`);
                         nestedContainer = convertOrdinaryToContainer(existingOrdinary, fullPath, tags);
@@ -229,48 +196,46 @@
                         }
                         nestedContainer.dataset.prefix = fullPath;
                         nestedContainer.dataset.fullPath = fullPath;
-
+                        
                         // Обновляем счетчик
-                        const count = tagEl ? tagEl.querySelector('small') : null;
+                        const count = tagEl.querySelector('small');
                         if (count) {
                             count.textContent = ` ${tags.length}`;
                         }
-
+                        
                         const firstTag = tags[0];
-                        if (firstTag && firstTag.section.parentNode) {
+                        if (firstTag) {
                             contentContainer.insertBefore(nestedContainer, firstTag.section);
                         }
                     } else {
                         console.log(`    📦 Создаем контейнер "${fullPath}" (отображение: "${prefix}")`);
                         nestedContainer = createNestedContainer(fullPath, prefix, tags);
                         const firstTag = tags[0];
-                        if (firstTag && firstTag.section.parentNode) {
+                        if (firstTag) {
                             contentContainer.insertBefore(nestedContainer, firstTag.section);
                         }
                     }
                 }
 
-                // Перемещаем теги во вложенный контейнер (батч)
-                const nestedContent = nestedContainer.querySelector('.operation-tag-content');
-                if (nestedContent) {
-                    const fragment = document.createDocumentFragment();
-                    tags.forEach(tag => {
-                        const newName = tag.parts.slice(1).join('.');
-                        tag.tagEl.setAttribute('data-tag', newName);
-
-                        const link = tag.tagEl.querySelector('a.nostyle');
-                        if (link) {
-                            link.href = `#/${newName}`;
-                            const span = link.querySelector('span');
-                            if (span) {
-                                span.textContent = newName;
-                            }
+                // Перемещаем теги во вложенный контейнер
+                tags.forEach(tag => {
+                    const newName = tag.parts.slice(1).join('.');
+                    tag.tagEl.setAttribute('data-tag', newName);
+                    
+                    const link = tag.tagEl.querySelector('a.nostyle');
+                    if (link) {
+                        link.href = `#/${newName}`;
+                        const span = link.querySelector('span');
+                        if (span) {
+                            span.textContent = newName;
                         }
+                    }
 
-                        fragment.appendChild(tag.section);
-                    });
-                    nestedContent.appendChild(fragment);
-                }
+                    const nestedContent = nestedContainer.querySelector('.operation-tag-content');
+                    if (nestedContent) {
+                        nestedContent.appendChild(tag.section);
+                    }
+                });
             });
         });
 
@@ -287,12 +252,12 @@
     function convertOrdinaryToContainer(ordinaryTag, prefix, tags) {
         const section = ordinaryTag.section;
         const tagEl = ordinaryTag.tagEl;
-
+        
         section.dataset.prefix = prefix;
         section.dataset.fullPath = prefix;
         tagEl.setAttribute('data-tag', prefix);
         tagEl.setAttribute('data-full-path', prefix);
-
+        
         const count = tagEl.querySelector('small');
         if (count) {
             count.textContent = ` ${tags.length}`;
@@ -306,7 +271,7 @@
             `;
             tagEl.appendChild(newCount);
         }
-
+        
         let content = section.querySelector('.no-margin');
         if (!content) {
             content = document.createElement('div');
@@ -316,14 +281,14 @@
             content.appendChild(tagsContainer);
             section.appendChild(content);
         }
-
+        
         let tagsContainer = content.querySelector('.operation-tag-content');
         if (!tagsContainer) {
             tagsContainer = document.createElement('div');
             tagsContainer.className = 'operation-tag-content';
             content.appendChild(tagsContainer);
         }
-
+        
         let button = tagEl.querySelector('.expand-operation');
         if (!button) {
             button = document.createElement('button');
@@ -337,17 +302,17 @@
             `;
             tagEl.appendChild(button);
         }
-
+        
         section.classList.add('is-open');
         tagEl.setAttribute('data-is-open', 'true');
-
+        
         tagEl.addEventListener('click', function(e) {
             e.stopPropagation();
             const isOpen = section.classList.contains('is-open');
             const contentEl = section.querySelector('.no-margin');
             const arrow = this.querySelector('.arrow');
             const btn = this.querySelector('.expand-operation');
-
+            
             if (isOpen) {
                 section.classList.remove('is-open');
                 if (contentEl) contentEl.style.display = 'none';
@@ -366,9 +331,9 @@
                 }
             }
         });
-
+        
         containerRegistry.set(prefix, section);
-
+        
         console.log(`  ✅ Преобразован обычный тег "${prefix}" в контейнер`);
         return section;
     }
@@ -404,7 +369,7 @@
         const link = document.createElement('a');
         link.className = 'nostyle';
         link.href = `#/${prefix}`;
-
+        
         const span = document.createElement('span');
         span.textContent = prefix;
         link.appendChild(span);
@@ -434,7 +399,7 @@
 
         const content = document.createElement('div');
         content.className = 'no-margin';
-
+        
         const tagsContainer = document.createElement('div');
         tagsContainer.className = 'operation-tag-content';
         content.appendChild(tagsContainer);
@@ -445,7 +410,7 @@
             const isOpen = container.classList.contains('is-open');
             const contentEl = container.querySelector('.no-margin');
             const arrow = this.querySelector('.arrow');
-
+            
             if (isOpen) {
                 container.classList.remove('is-open');
                 if (contentEl) contentEl.style.display = 'none';
@@ -493,7 +458,7 @@
         const link = document.createElement('a');
         link.className = 'nostyle';
         link.href = `#/${displayName}`;
-
+        
         const span = document.createElement('span');
         span.textContent = displayName;
         link.appendChild(span);
@@ -546,7 +511,7 @@
             const isOpen = container.classList.contains('is-open');
             const contentEl = container.querySelector('.no-margin');
             const arrow = this.querySelector('.arrow');
-
+            
             if (isOpen) {
                 container.classList.remove('is-open');
                 if (contentEl) contentEl.style.display = 'none';
@@ -579,18 +544,16 @@
         init();
     }
 
-    // ---------- MutationObserver (с debounce) ----------
-
-    const observer = new MutationObserver(debounce(() => {
+    const observer = new MutationObserver(() => {
         const containers = document.querySelectorAll('.opblock-tag-section[data-prefix]');
         const tags = document.querySelectorAll('.opblock-tag[data-tag*="."]');
-
+        
         if (tags.length > 0 && containers.length === 0) {
             containerRegistry.clear();
             document.querySelectorAll('.opblock-tag-section[data-prefix]').forEach(el => el.remove());
             setTimeout(processTags, 300);
         }
-    }, 150));
+    });
 
     const target = document.getElementById('swagger-ui');
     if (target) {
