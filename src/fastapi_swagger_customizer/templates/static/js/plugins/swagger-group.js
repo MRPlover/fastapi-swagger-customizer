@@ -1,14 +1,15 @@
 /**
  * Обработчик для группировки тегов с точками в Swagger UI
  *
- * Ключевые исправления проблемы "не работает при открытых группах":
- *  1. Флаг isProcessing + pendingRerun — устраняет лавину параллельных processTags.
- *  2. observer.disconnect() на время работы — наши мутации не триггерят observer.
- *  3. :scope > заменён на прямой обход детей — O(children) вместо O(subtree).
- *  4. BFS-очередь по уровням вместо рекурсии с setTimeout(300) — O(N) вместо O(N²).
- *  5. querySelector вместо querySelectorAll в observer — ранний выход.
- *  6. DocumentFragment для батч-перемещения тегов — один reflow на группу.
- *  7. containerRegistry — O(1) поиск контейнера, без пересканирования DOM.
+ * Исправления проблемы "не работает при 32 открытых группах":
+ *  1. try/catch + console.error — видно реальную ошибку.
+ *  2. safeInsertBefore — защита от NotFoundError при гонке с init().
+ *  3. init() не удаляет контейнеры — устранена гонка.
+ *  4. setTimeout(0) вместо requestAnimationFrame в observer.
+ *  5. hasUnprocessedDotTags() — прямой обход вместо [data-tag*="."].
+ *  6. data-tag НЕ переименовывается (оригинал в data-original-tag) —
+ *     устранён бесконечный цикл "переименовали → Swagger UI сбросил".
+ *  7. Диагностические логи (убрать после проверки).
  */
 (function() {
     'use strict';
@@ -55,7 +56,6 @@
         return count;
     }
 
-    // Единый обработчик сворачивания/разворачивания
     function attachToggle(section, header, button) {
         header.addEventListener('click', function(e) {
             e.stopPropagation();
@@ -79,7 +79,6 @@
         });
     }
 
-    // Прямой обход детей (замена :scope > — быстрее и не обходит поддерево)
     function directChildren(parent, predicate) {
         const result = [];
         for (let node = parent.firstElementChild; node; node = node.nextElementSibling) {
@@ -90,6 +89,24 @@
 
     function isTagSection(node) {
         return node.classList && node.classList.contains('opblock-tag-section');
+    }
+
+    function cssEscape(str) {
+        if (typeof CSS !== 'undefined' && CSS.escape) return CSS.escape(str);
+        return str.replace(/["\\]/g, '\\$&');
+    }
+
+    // Безопасная вставка: не падает, если refNode не ребёнок parent,
+    // или если newNode уже в parent.
+    function safeInsertBefore(parent, newNode, refNode) {
+        if (!parent || !newNode) return false;
+        if (newNode.parentNode === parent) return true;
+        if (!refNode || refNode.parentNode !== parent) {
+            parent.appendChild(newNode);
+            return true;
+        }
+        parent.insertBefore(newNode, refNode);
+        return true;
     }
 
     // ---------- Создание / преобразование контейнеров ----------
@@ -103,7 +120,10 @@
         const header = document.createElement('h3');
         header.className = 'opblock-tag no-desc';
         header.id = `operations-tag-${fullPath.replace(/\./g, '_')}`;
-        header.setAttribute('data-tag', displayName);
+        // data-tag = полное имя (не трогаем — Swagger UI его не сбрасывает,
+        // потому что мы его не переименовываем у оригинальных тегов)
+        header.setAttribute('data-tag', fullPath);
+        header.setAttribute('data-original-tag', fullPath);
         header.setAttribute('data-full-path', fullPath);
         header.setAttribute('data-is-open', 'true');
         if (isNested) {
@@ -141,11 +161,19 @@
         return container;
     }
 
-    // Преобразование обычного тега в контейнер (in-place)
+    // Преобразование обычного тега в контейнер (in-place).
+    // ВАЖНО: data-tag НЕ меняем — оригинал сохраняем в data-original-tag.
+    // Отображение (span.textContent, link.href) — меняем.
     function convertOrdinaryToContainer(section, tagEl, fullPath, displayName, tags, isNested) {
         section.dataset.prefix = fullPath;
         section.dataset.fullPath = fullPath;
-        tagEl.setAttribute('data-tag', displayName);
+
+        // Сохраняем оригинал, если ещё не сохранён
+        if (!tagEl.getAttribute('data-original-tag')) {
+            tagEl.setAttribute('data-original-tag', tagEl.getAttribute('data-tag') || fullPath);
+        }
+        // data-tag оставляем как есть (полное имя) — Swagger UI его не трогает,
+        // потому что мы не переименовываем. Группировка работает по data-full-path.
         tagEl.setAttribute('data-full-path', fullPath);
 
         let count = tagEl.querySelector('small');
@@ -182,7 +210,7 @@
         section.classList.add('is-open');
         tagEl.setAttribute('data-is-open', 'true');
 
-        // Обновляем ссылку/span на displayName (для вложенных — только последний сегмент)
+        // Меняем только отображение
         const link = tagEl.querySelector('a.nostyle');
         if (link) {
             link.href = `#/${displayName}`;
@@ -196,6 +224,8 @@
     }
 
     // ---------- Перемещение тегов в контейнер (батч) ----------
+    // ВАЖНО: data-tag НЕ переименовываем. Меняем только отображение.
+    // Это устраняет бесконечный цикл "переименовали → Swagger UI сбросил".
 
     function moveTagsIntoContainer(tags, container) {
         const targetContent = container.querySelector('.operation-tag-content');
@@ -204,18 +234,56 @@
         const fragment = document.createDocumentFragment();
         for (let i = 0; i < tags.length; i++) {
             const tag = tags[i];
-            const newName = tag.parts.slice(1).join('.');
-            tag.tagEl.setAttribute('data-tag', newName);
+
+            // Сохраняем оригинал (один раз)
+            if (!tag.tagEl.getAttribute('data-original-tag')) {
+                tag.tagEl.setAttribute('data-original-tag', tag.name);
+            }
+
+            // Отображаемое имя — без первого сегмента
+            const displayName = tag.parts.slice(1).join('.');
+
+            // data-full-path — для навигации/поиска (не трогает Swagger UI)
+            tag.tagEl.setAttribute('data-full-path', tag.name);
+
+            // data-tag НЕ трогаем — оставляем полное имя с точкой,
+            // чтобы Swagger UI не "сбрасывал" его при перерисовке.
+            // Наш observer ищет необработанные теги по data-original-tag,
+            // а не по data-tag (см. hasUnprocessedDotTags).
 
             const link = tag.tagEl.querySelector('a.nostyle');
             if (link) {
-                link.href = `#/${newName}`;
+                link.href = `#/${displayName}`;
                 const span = link.querySelector('span');
-                if (span) span.textContent = newName;
+                if (span) span.textContent = displayName;
             }
+
             fragment.appendChild(tag.section);
         }
         targetContent.appendChild(fragment);
+    }
+
+    // ---------- Проверка "есть ли необработанные теги" ----------
+
+    // Прямой обход .opblock-tag — надёжнее, чем [data-tag*="."].
+    // Необработанным считаем тег, у которого data-tag содержит точку
+    // И ЕЩЁ НЕ установлен data-full-path (т.е. мы его не трогали).
+    // Если data-full-path установлен — тег уже обработан (даже если
+    // data-tag всё ещё с точкой — мы его не переименовываем).
+    function hasUnprocessedDotTags() {
+        const tags = document.querySelectorAll('.opblock-tag');
+        for (let i = 0; i < tags.length; i++) {
+            const el = tags[i];
+            const tagName = el.getAttribute('data-tag');
+            if (!tagName || tagName.indexOf('.') === -1) continue;
+            // Если уже обработан — пропускаем
+            if (el.getAttribute('data-full-path')) continue;
+            // Если это контейнер, который мы создали (data-prefix на родителе) — пропускаем
+            const section = el.closest('.opblock-tag-section');
+            if (section && section.dataset.prefix) continue;
+            return true;
+        }
+        return false;
     }
 
     // ---------- Основная обработка ----------
@@ -228,8 +296,7 @@
 
         const tagSections = document.querySelectorAll('.opblock-tag-section');
         if (tagSections.length === 0) {
-            // Ждём рендера через rAF, а не setTimeout(300)
-            requestAnimationFrame(processTags);
+            setTimeout(processTags, 50);
             return;
         }
 
@@ -238,13 +305,21 @@
         if (observer) observer.disconnect();
 
         try {
-            // 1. Собираем все теги с точками
+            // 1. Собираем все теги с точками, которые ещё не обработаны
             const tagsWithDots = [];
             tagSections.forEach(section => {
                 const tagEl = section.querySelector('.opblock-tag');
                 if (!tagEl) return;
+
+                // Пропускаем уже обработанные (data-full-path установлен)
+                if (tagEl.getAttribute('data-full-path')) return;
+
                 const tagName = tagEl.getAttribute('data-tag');
-                if (!tagName || !tagName.includes('.')) return;
+                if (!tagName || tagName.indexOf('.') === -1) return;
+
+                // Пропускаем наши собственные контейнеры
+                if (section.dataset.prefix) return;
+
                 tagsWithDots.push({
                     name: tagName,
                     section: section,
@@ -270,20 +345,23 @@
                 let container = containerRegistry.get(prefix);
 
                 if (!container) {
-                    // Ищем обычный тег с таким именем (точечный запрос, не всё дерево)
+                    // Ищем обычный тег с таким именем (без точки)
                     const ordinary = document.querySelector(
                         `.opblock-tag[data-tag="${cssEscape(prefix)}"]`
                     );
-                    if (ordinary && !ordinary.getAttribute('data-tag').includes('.')) {
+                    if (ordinary && !(ordinary.getAttribute('data-tag') || '').includes('.')) {
                         const ordinarySection = ordinary.closest('.opblock-tag-section');
-                        container = convertOrdinaryToContainer(
-                            ordinarySection, ordinary, prefix, prefix, tags, false
-                        );
-                    } else {
+                        if (ordinarySection) {
+                            container = convertOrdinaryToContainer(
+                                ordinarySection, ordinary, prefix, prefix, tags, false
+                            );
+                        }
+                    }
+                    if (!container) {
                         container = createContainer(prefix, prefix, tags, false);
                         const firstTag = tags[0];
                         if (firstTag && firstTag.section.parentNode) {
-                            firstTag.section.parentNode.insertBefore(container, firstTag.section);
+                            safeInsertBefore(firstTag.section.parentNode, container, firstTag.section);
                         }
                     }
                 }
@@ -291,9 +369,17 @@
                 moveTagsIntoContainer(tags, container);
             });
 
-            // 4. BFS по уровням вложенности — один синхронный проход
-            processAllLevels(Array.from(groups.keys()).map(p => containerRegistry.get(p)).filter(Boolean));
+            // 4. BFS по уровням вложенности
+            const initialContainers = [];
+            groups.forEach((_, prefix) => {
+                const c = containerRegistry.get(prefix);
+                if (c) initialContainers.push(c);
+            });
+            processAllLevels(initialContainers);
 
+        } catch (e) {
+            // Видно реальную ошибку — не молчим
+            console.error('processTags error:', e, e && e.stack);
         } finally {
             isProcessing = false;
             if (observer && observerTarget) {
@@ -301,13 +387,12 @@
             }
             if (pendingRerun) {
                 pendingRerun = false;
-                requestAnimationFrame(processTags);
+                setTimeout(processTags, 0);
             }
         }
     }
 
     // BFS: обрабатываем все уровни вложенности за один синхронный проход.
-    // Никаких setTimeout на каждый уровень. O(N) вместо O(N²).
     function processAllLevels(initialContainers) {
         let queue = initialContainers.slice();
         const MAX_DEPTH = 20;
@@ -321,7 +406,6 @@
                 const contentContainer = container.querySelector('.operation-tag-content');
                 if (!contentContainer) continue;
 
-                // Прямые дети-секции — быстрый обход
                 const childSections = directChildren(contentContainer, isTagSection);
                 const nestedTags = [];
 
@@ -329,8 +413,13 @@
                     const section = childSections[j];
                     const tagEl = section.querySelector('.opblock-tag');
                     if (!tagEl) continue;
+
+                    // Пропускаем уже обработанные
+                    if (tagEl.getAttribute('data-full-path')) continue;
+
                     const tagName = tagEl.getAttribute('data-tag');
-                    if (!tagName || !tagName.includes('.')) continue;
+                    if (!tagName || tagName.indexOf('.') === -1) continue;
+
                     nestedTags.push({
                         name: tagName,
                         section: section,
@@ -341,7 +430,6 @@
 
                 if (nestedTags.length === 0) continue;
 
-                // Группируем вложенные по первому сегменту
                 const nestedGroups = new Map();
                 nestedTags.forEach(tag => {
                     const prefix = tag.parts[0];
@@ -372,19 +460,19 @@
                                 existingOrdinary.section,
                                 existingOrdinary.tagEl,
                                 fullPath,
-                                prefix,          // отображаем только последний сегмент
+                                prefix,
                                 tags,
                                 true
                             );
                             const firstTag = tags[0];
                             if (firstTag && firstTag.section.parentNode) {
-                                firstTag.section.parentNode.insertBefore(nestedContainer, firstTag.section);
+                                safeInsertBefore(firstTag.section.parentNode, nestedContainer, firstTag.section);
                             }
                         } else {
                             nestedContainer = createContainer(fullPath, prefix, tags, true);
                             const firstTag = tags[0];
                             if (firstTag && firstTag.section.parentNode) {
-                                firstTag.section.parentNode.insertBefore(nestedContainer, firstTag.section);
+                                safeInsertBefore(firstTag.section.parentNode, nestedContainer, firstTag.section);
                             }
                         }
                     }
@@ -399,19 +487,14 @@
         }
     }
 
-    // CSS.escape с фолбэком (на случай очень старых браузеров)
-    function cssEscape(str) {
-        if (typeof CSS !== 'undefined' && CSS.escape) return CSS.escape(str);
-        return str.replace(/["\\]/g, '\\$&');
-    }
-
     // ---------- Инициализация ----------
 
     function init() {
         containerRegistry.clear();
-        // Удаляем только наши контейнеры
-        document.querySelectorAll('.opblock-tag-section[data-prefix]').forEach(el => el.remove());
-        requestAnimationFrame(processTags);
+        // НЕ удаляем контейнеры — пусть processTags их переиспользует.
+        // Удаление в init() — источник гонки: если processTags уже работает,
+        // remove() вырывает узлы у него из-под ног.
+        setTimeout(processTags, 0);
     }
 
     if (document.readyState === 'loading') {
@@ -426,17 +509,16 @@
 
     if (observerTarget) {
         observer = new MutationObserver(debounce(() => {
-            // Если идёт обработка — не запускаем параллельно, а помечаем перезапуск
             if (isProcessing) {
                 pendingRerun = true;
                 return;
             }
 
-            // Дешёвая проверка: есть ли необработанные теги с точкой.
-            // querySelector останавливается на первом совпадении — O(1) в среднем.
-            const dotTag = document.querySelector('.opblock-tag[data-tag*="."]');
-            if (dotTag) {
-                requestAnimationFrame(processTags);
+            if (hasUnprocessedDotTags()) {
+                // setTimeout(0), а не rAF — rAF не гарантирует выполнение,
+                // если кадр не рисуется (при 32+ открытых группах Swagger UI
+                // может занимать весь кадр).
+                setTimeout(processTags, 0);
             }
         }, 150));
 
