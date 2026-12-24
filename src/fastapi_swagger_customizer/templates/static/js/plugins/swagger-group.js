@@ -297,7 +297,7 @@
             button.title = 'Collapse operation';
             button.innerHTML = `
                 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" class="arrow" width="20" height="20" aria-hidden="true" focusable="false">
-                    <path fill="currentColor" d="M 17.418 14.908 C 17.69 15.176 18.127 15.176 18.397 14.908 C 18.667 14.64 18.668 14.207 18.397 13.939 L 10.489 6.109 C 10.219 5.841 9.782 5.841 9.51 6.109 L 1.602 13.939 C 1.332 14.207 1.332 14.64 1.602 14.908 C 1.873 15.176 2.311 15.176 2.581 14.908 L 10 7.767 L 17.418 14.908 Z"></path>
+                        <path fill="currentColor" d="M 17.418 6.128 C 17.69 5.86 18.127 5.86 18.397 6.128 C 18.667 6.396 18.668 6.829 18.397 7.097 L 10.489 14.927 C 10.219 15.195 9.782 15.195 9.51 14.927 L 1.602 7.097 C 1.332 6.829 1.332 6.396 1.602 6.128 C 1.873 5.86 2.311 5.86 2.581 6.128 L 10 13.269 L 17.418 6.128 Z"></path>
                 </svg>
             `;
             tagEl.appendChild(button);
@@ -388,7 +388,7 @@
         button.title = 'Collapse operation';
         button.innerHTML = `
             <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" class="arrow" width="20" height="20" aria-hidden="true" focusable="false">
-                <path fill="currentColor" d="M 17.418 14.908 C 17.69 15.176 18.127 15.176 18.397 14.908 C 18.667 14.64 18.668 14.207 18.397 13.939 L 10.489 6.109 C 10.219 5.841 9.782 5.841 9.51 6.109 L 1.602 13.939 C 1.332 14.207 1.332 14.64 1.602 14.908 C 1.873 15.176 2.311 15.176 2.581 14.908 L 10 7.767 L 17.418 14.908 Z"></path>
+                    <path fill="currentColor" d="M 17.418 6.128 C 17.69 5.86 18.127 5.86 18.397 6.128 C 18.667 6.396 18.668 6.829 18.397 7.097 L 10.489 14.927 C 10.219 15.195 9.782 15.195 9.51 14.927 L 1.602 7.097 C 1.332 6.829 1.332 6.396 1.602 6.128 C 1.873 5.86 2.311 5.86 2.581 6.128 L 10 13.269 L 17.418 6.128 Z"></path>
             </svg>
         `;
 
@@ -447,13 +447,7 @@
         header.setAttribute('data-tag', displayName);
         header.setAttribute('data-full-path', fullPath);
         header.setAttribute('data-is-open', 'true');
-        header.style.cssText = `
-            font-size: 14px !important;
-            padding: 5px 0 !important;
-            margin: 0 !important;
-            background: none !important;
-            border: none !important;
-        `;
+
 
         const link = document.createElement('a');
         link.className = 'nostyle';
@@ -484,7 +478,7 @@
         `;
         button.innerHTML = `
             <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" class="arrow" width="16" height="16" aria-hidden="true" focusable="false">
-                <path fill="currentColor" d="M 17.418 14.908 C 17.69 15.176 18.127 15.176 18.397 14.908 C 18.667 14.64 18.668 14.207 18.397 13.939 L 10.489 6.109 C 10.219 5.841 9.782 5.841 9.51 6.109 L 1.602 13.939 C 1.332 14.207 1.332 14.64 1.602 14.908 C 1.873 15.176 2.311 15.176 2.581 14.908 L 10 7.767 L 17.418 14.908 Z"></path>
+                    <path fill="currentColor" d="M 17.418 6.128 C 17.69 5.86 18.127 5.86 18.397 6.128 C 18.667 6.396 18.668 6.829 18.397 7.097 L 10.489 14.927 C 10.219 15.195 9.782 15.195 9.51 14.927 L 1.602 7.097 C 1.332 6.829 1.332 6.396 1.602 6.128 C 1.873 5.86 2.311 5.86 2.581 6.128 L 10 13.269 L 17.418 6.128 Z"></path>
             </svg>
         `;
 
@@ -517,13 +511,14 @@
                 if (contentEl) contentEl.style.display = 'none';
                 this.setAttribute('data-is-open', 'false');
                 button.setAttribute('aria-expanded', 'false');
-                if (arrow) arrow.style.transform = 'rotate(0deg)';
+                if (arrow) arrow.style.transform = 'rotate(180deg)';
             } else {
                 container.classList.add('is-open');
                 if (contentEl) contentEl.style.display = 'block';
                 this.setAttribute('data-is-open', 'true');
                 button.setAttribute('aria-expanded', 'true');
-                if (arrow) arrow.style.transform = 'rotate(180deg)';
+                if (arrow) arrow.style.transform = 'rotate(0deg)';
+                
             }
         });
 
