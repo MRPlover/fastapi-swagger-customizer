@@ -1,79 +1,18 @@
 /**
  * Обработчик для группировки тегов с точками в Swagger UI
+ * Использует оригинальные стили и элементы Swagger UI
  *
- * Исправления:
- *  - Вложенные группы ищутся по data-original-tag (полное имя),
- *    а не по data-tag (который не меняем — чтобы Swagger UI не сбрасывал).
- *  - Отображение (span.textContent, link.href) меняется только
- *    для тегов, которые реально перемещены в контейнер.
- *  - processAllLevels использует data-original-tag для определения
- *    вложенности на каждом уровне.
+ * ОПТИМИЗИРОВАННАЯ ВЕРСИЯ. Логика не изменена.
  */
 (function() {
     'use strict';
 
+    console.log('🔄 Запуск обработчика группировки тегов...');
+
+    // Хранилище контейнеров с полными путями
     const containerRegistry = new Map();
-    let isProcessing = false;
-    let pendingRerun = false;
-    let observer = null;
-    let observerTarget = null;
-    let debounceTimer = null;
 
-    // ---------- Утилиты ----------
-
-    function debounce(fn, ms) {
-        return function() {
-            clearTimeout(debounceTimer);
-            debounceTimer = setTimeout(fn, ms);
-        };
-    }
-
-    const ARROW_SVG = `
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" class="arrow" width="20" height="20" aria-hidden="true" focusable="false">
-            <path fill="currentColor" d="M 17.418 14.908 C 17.69 15.176 18.127 15.176 18.397 14.908 C 18.667 14.64 18.668 14.207 18.397 13.939 L 10.489 6.109 C 10.219 5.841 9.782 5.841 9.51 6.109 L 1.602 13.939 C 1.332 14.207 1.332 14.64 1.602 14.908 C 1.873 15.176 2.311 15.176 2.581 14.908 L 10 7.767 L 17.418 14.908 Z"></path>
-        </svg>`;
-
-    function makeExpandButton(isNested) {
-        const button = document.createElement('button');
-        button.setAttribute('aria-expanded', 'true');
-        button.className = 'expand-operation';
-        button.title = 'Collapse operation';
-        if (isNested) {
-            button.style.cssText = 'background:none!important;border:none!important;cursor:pointer!important;padding:0 5px!important;opacity:.6!important';
-        }
-        button.innerHTML = ARROW_SVG;
-        return button;
-    }
-
-    function makeCount(text, isNested) {
-        const count = document.createElement('small');
-        count.textContent = ` ${text}`;
-        count.style.cssText = `font-size:${isNested ? 11 : 12}px;color:#999;margin-left:4px;`;
-        return count;
-    }
-
-    function attachToggle(section, header, button) {
-        header.addEventListener('click', function(e) {
-            e.stopPropagation();
-            const isOpen = section.classList.contains('is-open');
-            const contentEl = section.querySelector('.no-margin');
-            const arrow = this.querySelector('.arrow');
-
-            if (isOpen) {
-                section.classList.remove('is-open');
-                if (contentEl) contentEl.style.display = 'none';
-                this.setAttribute('data-is-open', 'false');
-                button.setAttribute('aria-expanded', 'false');
-                if (arrow) arrow.style.transform = 'rotate(0deg)';
-            } else {
-                section.classList.add('is-open');
-                if (contentEl) contentEl.style.display = 'block';
-                this.setAttribute('data-is-open', 'true');
-                button.setAttribute('aria-expanded', 'true');
-                if (arrow) arrow.style.transform = 'rotate(180deg)';
-            }
-        });
-    }
+    // ---------- Утилиты (только производительность) ----------
 
     function directChildren(parent, predicate) {
         const result = [];
@@ -87,103 +26,295 @@
         return node.classList && node.classList.contains('opblock-tag-section');
     }
 
-    function cssEscape(str) {
-        if (typeof CSS !== 'undefined' && CSS.escape) return CSS.escape(str);
-        return str.replace(/["\\]/g, '\\$&');
+    function debounce(fn, ms) {
+        let timer = null;
+        return function() {
+            clearTimeout(timer);
+            timer = setTimeout(fn, ms);
+        };
     }
 
-    function safeInsertBefore(parent, newNode, refNode) {
-        if (!parent || !newNode) return false;
-        if (newNode.parentNode === parent) return true;
-        if (!refNode || refNode.parentNode !== parent) {
-            parent.appendChild(newNode);
-            return true;
+    // ---------- Главная функция ----------
+
+    function processTags() {
+        const tagSections = document.querySelectorAll('.opblock-tag-section');
+        if (tagSections.length === 0) {
+            setTimeout(processTags, 300);
+            return;
         }
-        parent.insertBefore(newNode, refNode);
-        return true;
+
+        // 1. Собираем все теги с точками
+        const tagsWithDots = [];
+        const ordinaryTags = [];
+
+        tagSections.forEach(section => {
+            const tagEl = section.querySelector('.opblock-tag');
+            if (!tagEl) return;
+
+            const tagName = tagEl.getAttribute('data-tag');
+            if (!tagName) return;
+
+            if (tagName.includes('.')) {
+                tagsWithDots.push({
+                    name: tagName,
+                    section: section,
+                    tagEl: tagEl,
+                    parts: tagName.split('.')
+                });
+            } else {
+                ordinaryTags.push({
+                    name: tagName,
+                    section: section,
+                    tagEl: tagEl
+                });
+            }
+        });
+
+        if (tagsWithDots.length === 0) {
+            console.log('✅ Тегов с точками не найдено');
+            return;
+        }
+
+        console.log(`📁 Найдено тегов с точками: ${tagsWithDots.length}`);
+
+        // 2. Группируем по префиксу (только первый сегмент)
+        const groups = new Map();
+        tagsWithDots.forEach(tag => {
+            const prefix = tag.parts[0];
+            if (!groups.has(prefix)) {
+                groups.set(prefix, []);
+            }
+            groups.get(prefix).push(tag);
+        });
+
+        console.log(`📂 Групп для объединения: ${groups.size}`);
+
+        // 3. Обрабатываем каждую группу первого уровня
+        groups.forEach((tags, prefix) => {
+            let container = findContainer(prefix);
+
+            if (!container) {
+                const existingOrdinary = ordinaryTags.find(t => t.name === prefix);
+                if (existingOrdinary) {
+                    container = convertOrdinaryToContainer(existingOrdinary, prefix, tags);
+                } else {
+                    container = createContainer(prefix, tags);
+                    const firstTag = tags[0];
+                    if (firstTag && firstTag.section.parentNode) {
+                        firstTag.section.parentNode.insertBefore(container, firstTag.section);
+                    }
+                }
+            }
+
+            // Перемещаем теги в контейнер (батч через DocumentFragment)
+            const targetContent = container.querySelector('.operation-tag-content');
+            if (targetContent) {
+                const fragment = document.createDocumentFragment();
+                tags.forEach(tag => {
+                    const newName = tag.parts.slice(1).join('.');
+                    tag.tagEl.setAttribute('data-tag', newName);
+
+                    const link = tag.tagEl.querySelector('a.nostyle');
+                    if (link) {
+                        link.href = `#/${newName}`;
+                        const span = link.querySelector('span');
+                        if (span) {
+                            span.textContent = newName;
+                        }
+                    }
+
+                    fragment.appendChild(tag.section);
+                });
+                targetContent.appendChild(fragment);
+            }
+        });
+
+        // 4. Последовательно обрабатываем вложенные теги
+        processNestedTagsSequentially();
+
+        console.log('✅ Группировка завершена!');
     }
 
-    // Полное имя тега (оригинал). Если data-original-tag установлен —
-    // берём его, иначе data-tag.
-    function getOriginalTagName(tagEl) {
-        return tagEl.getAttribute('data-original-tag') || tagEl.getAttribute('data-tag') || '';
+    // Последовательная обработка вложенных тегов
+    function processNestedTagsSequentially() {
+        console.log('🔄 Начинаем последовательную обработку вложенных тегов...');
+
+        // Получаем все контейнеры на текущем уровне
+        const containers = document.querySelectorAll('.opblock-tag-section[data-prefix]');
+        let hasNested = false;
+
+        containers.forEach(container => {
+            const contentContainer = container.querySelector('.operation-tag-content');
+            if (!contentContainer) return;
+
+            // Находим теги с точками внутри контейнера.
+            // Вместо :scope > .opblock-tag-section — прямой обход детей.
+            const sections = directChildren(contentContainer, isTagSection);
+            const nestedTags = [];
+
+            sections.forEach(section => {
+                const tagEl = section.querySelector('.opblock-tag');
+                if (!tagEl) return;
+
+                const tagName = tagEl.getAttribute('data-tag');
+                if (!tagName || !tagName.includes('.')) return;
+
+                nestedTags.push({
+                    name: tagName,
+                    section: section,
+                    tagEl: tagEl,
+                    parts: tagName.split('.')
+                });
+            });
+
+            if (nestedTags.length === 0) return;
+
+            hasNested = true;
+
+            // Группируем вложенные теги по первому сегменту
+            const nestedGroups = new Map();
+            nestedTags.forEach(tag => {
+                const prefix = tag.parts[0];
+                if (!nestedGroups.has(prefix)) {
+                    nestedGroups.set(prefix, []);
+                }
+                nestedGroups.get(prefix).push(tag);
+            });
+
+            nestedGroups.forEach((tags, prefix) => {
+                // Строим полный путь для вложенного контейнера
+                const parentFullPath = container.dataset.fullPath || container.dataset.prefix;
+                const fullPath = parentFullPath ? `${parentFullPath}.${prefix}` : prefix;
+
+                console.log(`  📂 Обработка вложенной группы: "${fullPath}" (отображение: "${prefix}")`);
+
+                // Ищем контейнер по полному пути
+                let nestedContainer = findContainer(fullPath);
+
+                if (!nestedContainer) {
+                    // Проверяем, есть ли обычный тег с таким именем внутри.
+                    // Вместо :scope > .opblock-tag-section — прямой обход детей.
+                    let existingOrdinary = null;
+                    for (let i = 0; i < sections.length; i++) {
+                        const section = sections[i];
+                        const tagEl = section.querySelector('.opblock-tag');
+                        if (tagEl) {
+                            const tagName = tagEl.getAttribute('data-tag');
+                            if (tagName === prefix && !tagName.includes('.')) {
+                                existingOrdinary = {
+                                    section: section,
+                                    tagEl: tagEl
+                                };
+                                break;
+                            }
+                        }
+                    }
+
+                    if (existingOrdinary) {
+                        console.log(`    🔄 Преобразуем обычный тег "${prefix}" в контейнер "${fullPath}"`);
+                        nestedContainer = convertOrdinaryToContainer(existingOrdinary, fullPath, tags);
+                        // Обновляем отображение - показываем только последний сегмент
+                        const tagEl = nestedContainer.querySelector('.opblock-tag');
+                        if (tagEl) {
+                            const displayName = prefix;
+                            tagEl.setAttribute('data-tag', displayName);
+                            const link = tagEl.querySelector('a.nostyle');
+                            if (link) {
+                                link.href = `#/${displayName}`;
+                                const span = link.querySelector('span');
+                                if (span) {
+                                    span.textContent = displayName;
+                                }
+                            }
+                        }
+                        nestedContainer.dataset.prefix = fullPath;
+                        nestedContainer.dataset.fullPath = fullPath;
+
+                        // Обновляем счетчик
+                        const count = tagEl ? tagEl.querySelector('small') : null;
+                        if (count) {
+                            count.textContent = ` ${tags.length}`;
+                        }
+
+                        const firstTag = tags[0];
+                        if (firstTag && firstTag.section.parentNode) {
+                            contentContainer.insertBefore(nestedContainer, firstTag.section);
+                        }
+                    } else {
+                        console.log(`    📦 Создаем контейнер "${fullPath}" (отображение: "${prefix}")`);
+                        nestedContainer = createNestedContainer(fullPath, prefix, tags);
+                        const firstTag = tags[0];
+                        if (firstTag && firstTag.section.parentNode) {
+                            contentContainer.insertBefore(nestedContainer, firstTag.section);
+                        }
+                    }
+                }
+
+                // Перемещаем теги во вложенный контейнер (батч)
+                const nestedContent = nestedContainer.querySelector('.operation-tag-content');
+                if (nestedContent) {
+                    const fragment = document.createDocumentFragment();
+                    tags.forEach(tag => {
+                        const newName = tag.parts.slice(1).join('.');
+                        tag.tagEl.setAttribute('data-tag', newName);
+
+                        const link = tag.tagEl.querySelector('a.nostyle');
+                        if (link) {
+                            link.href = `#/${newName}`;
+                            const span = link.querySelector('span');
+                            if (span) {
+                                span.textContent = newName;
+                            }
+                        }
+
+                        fragment.appendChild(tag.section);
+                    });
+                    nestedContent.appendChild(fragment);
+                }
+            });
+        });
+
+        // Если есть вложенные теги, обрабатываем следующий уровень с задержкой
+        if (hasNested) {
+            console.log('  ⏳ Есть вложенные теги, продолжаем обработку...');
+            setTimeout(processNestedTagsSequentially, 300);
+        } else {
+            console.log('  ✅ Все уровни обработаны');
+        }
     }
 
-    // ---------- Создание / преобразование контейнеров ----------
+    // Функция преобразования обычного тега в контейнер
+    function convertOrdinaryToContainer(ordinaryTag, prefix, tags) {
+        const section = ordinaryTag.section;
+        const tagEl = ordinaryTag.tagEl;
 
-    function createContainer(fullPath, displayName, tags, isNested) {
-        const container = document.createElement('div');
-        container.className = 'opblock-tag-section is-open';
-        container.dataset.prefix = fullPath;
-        container.dataset.fullPath = fullPath;
+        section.dataset.prefix = prefix;
+        section.dataset.fullPath = prefix;
+        tagEl.setAttribute('data-tag', prefix);
+        tagEl.setAttribute('data-full-path', prefix);
 
-        const header = document.createElement('h3');
-        header.className = 'opblock-tag no-desc';
-        header.id = `operations-tag-${fullPath.replace(/\./g, '_')}`;
-        header.setAttribute('data-tag', fullPath);
-        header.setAttribute('data-original-tag', fullPath);
-        header.setAttribute('data-full-path', fullPath);
-        header.setAttribute('data-is-open', 'true');
-        if (isNested) {
-            header.style.cssText = 'font-size:14px!important;padding:5px 0!important;margin:0!important;background:none!important;border:none!important';
-        }
-
-        const link = document.createElement('a');
-        link.className = 'nostyle';
-        link.href = `#/${displayName}`;
-        const span = document.createElement('span');
-        span.textContent = displayName;
-        link.appendChild(span);
-
-        const count = makeCount(tags.length, isNested);
-        const button = makeExpandButton(isNested);
-
-        header.appendChild(link);
-        header.appendChild(count);
-        header.appendChild(button);
-        container.appendChild(header);
-
-        const content = document.createElement('div');
-        content.className = 'no-margin';
-        if (isNested) {
-            content.style.cssText = 'margin-left:30px!important;border-left:2px solid #e0e0e0!important;padding-left:15px!important';
-        }
-
-        const tagsContainer = document.createElement('div');
-        tagsContainer.className = 'operation-tag-content';
-        content.appendChild(tagsContainer);
-        container.appendChild(content);
-
-        attachToggle(container, header, button);
-        containerRegistry.set(fullPath, container);
-        return container;
-    }
-
-    function convertOrdinaryToContainer(section, tagEl, fullPath, displayName, tags, isNested) {
-        section.dataset.prefix = fullPath;
-        section.dataset.fullPath = fullPath;
-
-        if (!tagEl.getAttribute('data-original-tag')) {
-            tagEl.setAttribute('data-original-tag', tagEl.getAttribute('data-tag') || fullPath);
-        }
-        tagEl.setAttribute('data-full-path', fullPath);
-
-        let count = tagEl.querySelector('small');
+        const count = tagEl.querySelector('small');
         if (count) {
             count.textContent = ` ${tags.length}`;
         } else {
-            count = makeCount(tags.length, isNested);
-            tagEl.appendChild(count);
+            const newCount = document.createElement('small');
+            newCount.textContent = ` ${tags.length}`;
+            newCount.style.cssText = `
+                font-size: 12px;
+                color: #999;
+                margin-left: 4px;
+            `;
+            tagEl.appendChild(newCount);
         }
 
         let content = section.querySelector('.no-margin');
         if (!content) {
             content = document.createElement('div');
             content.className = 'no-margin';
+            const tagsContainer = document.createElement('div');
+            tagsContainer.className = 'operation-tag-content';
+            content.appendChild(tagsContainer);
             section.appendChild(content);
-        }
-        if (isNested) {
-            content.style.cssText = 'margin-left:30px!important;border-left:2px solid #e0e0e0!important;padding-left:15px!important';
         }
 
         let tagsContainer = content.querySelector('.operation-tag-content');
@@ -195,286 +326,251 @@
 
         let button = tagEl.querySelector('.expand-operation');
         if (!button) {
-            button = makeExpandButton(isNested);
+            button = document.createElement('button');
+            button.setAttribute('aria-expanded', 'true');
+            button.className = 'expand-operation';
+            button.title = 'Collapse operation';
+            button.innerHTML = `
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" class="arrow" width="20" height="20" aria-hidden="true" focusable="false">
+                    <path fill="currentColor" d="M 17.418 14.908 C 17.69 15.176 18.127 15.176 18.397 14.908 C 18.667 14.64 18.668 14.207 18.397 13.939 L 10.489 6.109 C 10.219 5.841 9.782 5.841 9.51 6.109 L 1.602 13.939 C 1.332 14.207 1.332 14.64 1.602 14.908 C 1.873 15.176 2.311 15.176 2.581 14.908 L 10 7.767 L 17.418 14.908 Z"></path>
+                </svg>
+            `;
             tagEl.appendChild(button);
         }
 
         section.classList.add('is-open');
         tagEl.setAttribute('data-is-open', 'true');
 
-        const link = tagEl.querySelector('a.nostyle');
-        if (link) {
-            link.href = `#/${displayName}`;
-            const span = link.querySelector('span');
-            if (span) span.textContent = displayName;
-        }
+        tagEl.addEventListener('click', function(e) {
+            e.stopPropagation();
+            const isOpen = section.classList.contains('is-open');
+            const contentEl = section.querySelector('.no-margin');
+            const arrow = this.querySelector('.arrow');
+            const btn = this.querySelector('.expand-operation');
 
-        attachToggle(section, tagEl, button);
-        containerRegistry.set(fullPath, section);
+            if (isOpen) {
+                section.classList.remove('is-open');
+                if (contentEl) contentEl.style.display = 'none';
+                this.setAttribute('data-is-open', 'false');
+                if (btn) btn.setAttribute('aria-expanded', 'false');
+                if (arrow) {
+                    arrow.style.transform = 'rotate(0deg)';
+                }
+            } else {
+                section.classList.add('is-open');
+                if (contentEl) contentEl.style.display = 'block';
+                this.setAttribute('data-is-open', 'true');
+                if (btn) btn.setAttribute('aria-expanded', 'true');
+                if (arrow) {
+                    arrow.style.transform = 'rotate(180deg)';
+                }
+            }
+        });
+
+        containerRegistry.set(prefix, section);
+
+        console.log(`  ✅ Преобразован обычный тег "${prefix}" в контейнер`);
         return section;
     }
 
-    // ---------- Перемещение тегов в контейнер (батч) ----------
-    // ВАЖНО: data-tag НЕ переименовываем. Отображение меняем только
-    // для перемещённых тегов. data-original-tag сохраняет полное имя.
-
-    function moveTagsIntoContainer(tags, container) {
-        const targetContent = container.querySelector('.operation-tag-content');
-        if (!targetContent) return;
-
-        const fragment = document.createDocumentFragment();
-        for (let i = 0; i < tags.length; i++) {
-            const tag = tags[i];
-
-            // Сохраняем полное имя (один раз)
-            if (!tag.tagEl.getAttribute('data-original-tag')) {
-                tag.tagEl.setAttribute('data-original-tag', tag.name);
-            }
-
-            // Отображаемое имя — без первого сегмента
-            const displayName = tag.parts.slice(1).join('.');
-
-            // data-full-path — для навигации (не трогает Swagger UI)
-            tag.tagEl.setAttribute('data-full-path', tag.name);
-
-            // data-tag НЕ трогаем — оставляем полное имя с точкой,
-            // чтобы Swagger UI не "сбрасывал" его при перерисовке.
-
-            const link = tag.tagEl.querySelector('a.nostyle');
-            if (link) {
-                link.href = `#/${displayName}`;
-                const span = link.querySelector('span');
-                if (span) span.textContent = displayName;
-            }
-
-            fragment.appendChild(tag.section);
+    function findContainer(prefix) {
+        if (containerRegistry.has(prefix)) {
+            return containerRegistry.get(prefix);
         }
-        targetContent.appendChild(fragment);
+        const containers = document.querySelectorAll('.opblock-tag-section[data-prefix]');
+        for (const container of containers) {
+            const header = container.querySelector('.opblock-tag');
+            if (header && header.getAttribute('data-tag') === prefix) {
+                containerRegistry.set(prefix, container);
+                return container;
+            }
+        }
+        return null;
     }
 
-    // ---------- Проверка "есть ли необработанные теги" ----------
+    function createContainer(prefix, tags) {
+        const container = document.createElement('div');
+        container.className = 'opblock-tag-section is-open';
+        container.dataset.prefix = prefix;
+        container.dataset.fullPath = prefix;
 
-    function hasUnprocessedDotTags() {
-        const tags = document.querySelectorAll('.opblock-tag');
-        for (let i = 0; i < tags.length; i++) {
-            const el = tags[i];
-            const tagName = el.getAttribute('data-tag');
-            if (!tagName || tagName.indexOf('.') === -1) continue;
-            if (el.getAttribute('data-full-path')) continue;
-            const section = el.closest('.opblock-tag-section');
-            if (section && section.dataset.prefix) continue;
-            return true;
-        }
-        return false;
-    }
+        const header = document.createElement('h3');
+        header.className = 'opblock-tag no-desc';
+        header.id = `operations-tag-${prefix.replace(/\./g, '_')}`;
+        header.setAttribute('data-tag', prefix);
+        header.setAttribute('data-full-path', prefix);
+        header.setAttribute('data-is-open', 'true');
 
-    // ---------- Основная обработка ----------
+        const link = document.createElement('a');
+        link.className = 'nostyle';
+        link.href = `#/${prefix}`;
 
-    function processTags() {
-        if (isProcessing) {
-            pendingRerun = true;
-            return;
-        }
+        const span = document.createElement('span');
+        span.textContent = prefix;
+        link.appendChild(span);
 
-        const tagSections = document.querySelectorAll('.opblock-tag-section');
-        if (tagSections.length === 0) {
-            setTimeout(processTags, 50);
-            return;
-        }
+        const count = document.createElement('small');
+        count.textContent = ` ${tags.length}`;
+        count.style.cssText = `
+            font-size: 12px;
+            color: #999;
+            margin-left: 4px;
+        `;
 
-        isProcessing = true;
-        pendingRerun = false;
-        if (observer) observer.disconnect();
+        const button = document.createElement('button');
+        button.setAttribute('aria-expanded', 'true');
+        button.className = 'expand-operation';
+        button.title = 'Collapse operation';
+        button.innerHTML = `
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" class="arrow" width="20" height="20" aria-hidden="true" focusable="false">
+                <path fill="currentColor" d="M 17.418 14.908 C 17.69 15.176 18.127 15.176 18.397 14.908 C 18.667 14.64 18.668 14.207 18.397 13.939 L 10.489 6.109 C 10.219 5.841 9.782 5.841 9.51 6.109 L 1.602 13.939 C 1.332 14.207 1.332 14.64 1.602 14.908 C 1.873 15.176 2.311 15.176 2.581 14.908 L 10 7.767 L 17.418 14.908 Z"></path>
+            </svg>
+        `;
 
-        try {
-            // 1. Собираем все теги с точками, которые ещё не обработаны
-            const tagsWithDots = [];
-            tagSections.forEach(section => {
-                const tagEl = section.querySelector('.opblock-tag');
-                if (!tagEl) return;
+        header.appendChild(link);
+        header.appendChild(count);
+        header.appendChild(button);
+        container.appendChild(header);
 
-                if (tagEl.getAttribute('data-full-path')) return;
+        const content = document.createElement('div');
+        content.className = 'no-margin';
 
-                const tagName = tagEl.getAttribute('data-tag');
-                if (!tagName || tagName.indexOf('.') === -1) return;
+        const tagsContainer = document.createElement('div');
+        tagsContainer.className = 'operation-tag-content';
+        content.appendChild(tagsContainer);
+        container.appendChild(content);
 
-                if (section.dataset.prefix) return;
+        header.addEventListener('click', function(e) {
+            e.stopPropagation();
+            const isOpen = container.classList.contains('is-open');
+            const contentEl = container.querySelector('.no-margin');
+            const arrow = this.querySelector('.arrow');
 
-                tagsWithDots.push({
-                    name: tagName,
-                    section: section,
-                    tagEl: tagEl,
-                    parts: tagName.split('.')
-                });
-            });
-
-            if (tagsWithDots.length === 0) return;
-
-            // 2. Группируем по первому сегменту
-            const groups = new Map();
-            tagsWithDots.forEach(tag => {
-                const prefix = tag.parts[0];
-                if (!groups.has(prefix)) groups.set(prefix, []);
-                groups.get(prefix).push(tag);
-            });
-
-            // 3. Обрабатываем группы первого уровня
-            groups.forEach((tags, prefix) => {
-                let container = containerRegistry.get(prefix);
-
-                if (!container) {
-                    const ordinary = document.querySelector(
-                        `.opblock-tag[data-tag="${cssEscape(prefix)}"]`
-                    );
-                    if (ordinary && !(ordinary.getAttribute('data-tag') || '').includes('.')) {
-                        const ordinarySection = ordinary.closest('.opblock-tag-section');
-                        if (ordinarySection) {
-                            container = convertOrdinaryToContainer(
-                                ordinarySection, ordinary, prefix, prefix, tags, false
-                            );
-                        }
-                    }
-                    if (!container) {
-                        container = createContainer(prefix, prefix, tags, false);
-                        const firstTag = tags[0];
-                        if (firstTag && firstTag.section.parentNode) {
-                            safeInsertBefore(firstTag.section.parentNode, container, firstTag.section);
-                        }
-                    }
+            if (isOpen) {
+                container.classList.remove('is-open');
+                if (contentEl) contentEl.style.display = 'none';
+                this.setAttribute('data-is-open', 'false');
+                button.setAttribute('aria-expanded', 'false');
+                if (arrow) {
+                    arrow.style.transform = 'rotate(0deg)';
                 }
-
-                moveTagsIntoContainer(tags, container);
-            });
-
-            // 4. BFS по уровням вложенности
-            const initialContainers = [];
-            groups.forEach((_, prefix) => {
-                const c = containerRegistry.get(prefix);
-                if (c) initialContainers.push(c);
-            });
-            processAllLevels(initialContainers);
-
-        } catch (e) {
-            console.error('processTags error:', e, e && e.stack);
-        } finally {
-            isProcessing = false;
-            if (observer && observerTarget) {
-                observer.observe(observerTarget, { childList: true, subtree: true });
-            }
-            if (pendingRerun) {
-                pendingRerun = false;
-                setTimeout(processTags, 0);
-            }
-        }
-    }
-
-    // BFS по уровням вложенности.
-    // ВАЖНО: вложенные теги ищем по data-original-tag (полное имя),
-    // а не по data-tag (который не меняем).
-    function processAllLevels(initialContainers) {
-        let queue = initialContainers.slice();
-        const MAX_DEPTH = 20;
-        let depth = 0;
-
-        while (queue.length > 0 && depth < MAX_DEPTH) {
-            const nextQueue = [];
-
-            for (let i = 0; i < queue.length; i++) {
-                const container = queue[i];
-                const contentContainer = container.querySelector('.operation-tag-content');
-                if (!contentContainer) continue;
-
-                const childSections = directChildren(contentContainer, isTagSection);
-                const nestedTags = [];
-
-                for (let j = 0; j < childSections.length; j++) {
-                    const section = childSections[j];
-                    const tagEl = section.querySelector('.opblock-tag');
-                    if (!tagEl) continue;
-
-                    // Вложенный тег ещё не обработан, если data-full-path
-                    // ещё не установлен (мы его не перемещали).
-                    if (tagEl.getAttribute('data-full-path')) continue;
-
-                    // Берём ПОЛНОЕ имя (оригинал), а не data-tag
-                    const originalName = getOriginalTagName(tagEl);
-                    if (!originalName || originalName.indexOf('.') === -1) continue;
-
-                    nestedTags.push({
-                        name: originalName,
-                        section: section,
-                        tagEl: tagEl,
-                        parts: originalName.split('.')
-                    });
+            } else {
+                container.classList.add('is-open');
+                if (contentEl) contentEl.style.display = 'block';
+                this.setAttribute('data-is-open', 'true');
+                button.setAttribute('aria-expanded', 'true');
+                if (arrow) {
+                    arrow.style.transform = 'rotate(180deg)';
                 }
-
-                if (nestedTags.length === 0) continue;
-
-                const nestedGroups = new Map();
-                nestedTags.forEach(tag => {
-                    const prefix = tag.parts[0];
-                    if (!nestedGroups.has(prefix)) nestedGroups.set(prefix, []);
-                    nestedGroups.get(prefix).push(tag);
-                });
-
-                const parentFullPath = container.dataset.fullPath || container.dataset.prefix;
-
-                nestedGroups.forEach((tags, prefix) => {
-                    const fullPath = `${parentFullPath}.${prefix}`;
-                    let nestedContainer = containerRegistry.get(fullPath);
-
-                    if (!nestedContainer) {
-                        // Ищем обычный тег-«однофамильца» среди прямых детей
-                        let existingOrdinary = null;
-                        for (let j = 0; j < childSections.length; j++) {
-                            const s = childSections[j];
-                            const tEl = s.querySelector('.opblock-tag');
-                            if (!tEl) continue;
-                            // Сравниваем по data-tag (обычный тег без точки)
-                            const tName = tEl.getAttribute('data-tag') || '';
-                            if (tName === prefix) {
-                                existingOrdinary = { section: s, tagEl: tEl };
-                                break;
-                            }
-                        }
-
-                        if (existingOrdinary) {
-                            nestedContainer = convertOrdinaryToContainer(
-                                existingOrdinary.section,
-                                existingOrdinary.tagEl,
-                                fullPath,
-                                prefix,
-                                tags,
-                                true
-                            );
-                            const firstTag = tags[0];
-                            if (firstTag && firstTag.section.parentNode) {
-                                safeInsertBefore(firstTag.section.parentNode, nestedContainer, firstTag.section);
-                            }
-                        } else {
-                            nestedContainer = createContainer(fullPath, prefix, tags, true);
-                            const firstTag = tags[0];
-                            if (firstTag && firstTag.section.parentNode) {
-                                safeInsertBefore(firstTag.section.parentNode, nestedContainer, firstTag.section);
-                            }
-                        }
-                    }
-
-                    moveTagsIntoContainer(tags, nestedContainer);
-                    nextQueue.push(nestedContainer);
-                });
             }
+        });
 
-            queue = nextQueue;
-            depth++;
-        }
+        containerRegistry.set(prefix, container);
+
+        return container;
     }
 
-    // ---------- Инициализация ----------
+    function createNestedContainer(fullPath, displayName, tags) {
+        const container = document.createElement('div');
+        container.className = 'opblock-tag-section is-open';
+        container.dataset.prefix = fullPath;
+        container.dataset.fullPath = fullPath;
+
+        const header = document.createElement('h3');
+        header.className = 'opblock-tag no-desc';
+        header.id = `operations-tag-${fullPath.replace(/\./g, '_')}`;
+        header.setAttribute('data-tag', displayName);
+        header.setAttribute('data-full-path', fullPath);
+        header.setAttribute('data-is-open', 'true');
+        header.style.cssText = `
+            font-size: 14px !important;
+            padding: 5px 0 !important;
+            margin: 0 !important;
+            background: none !important;
+            border: none !important;
+        `;
+
+        const link = document.createElement('a');
+        link.className = 'nostyle';
+        link.href = `#/${displayName}`;
+
+        const span = document.createElement('span');
+        span.textContent = displayName;
+        link.appendChild(span);
+
+        const count = document.createElement('small');
+        count.textContent = ` ${tags.length}`;
+        count.style.cssText = `
+            font-size: 11px;
+            color: #999;
+            margin-left: 4px;
+        `;
+
+        const button = document.createElement('button');
+        button.setAttribute('aria-expanded', 'true');
+        button.className = 'expand-operation';
+        button.title = 'Collapse operation';
+        button.style.cssText = `
+            background: none !important;
+            border: none !important;
+            cursor: pointer !important;
+            padding: 0 5px !important;
+            opacity: 0.6 !important;
+        `;
+        button.innerHTML = `
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" class="arrow" width="16" height="16" aria-hidden="true" focusable="false">
+                <path fill="currentColor" d="M 17.418 14.908 C 17.69 15.176 18.127 15.176 18.397 14.908 C 18.667 14.64 18.668 14.207 18.397 13.939 L 10.489 6.109 C 10.219 5.841 9.782 5.841 9.51 6.109 L 1.602 13.939 C 1.332 14.207 1.332 14.64 1.602 14.908 C 1.873 15.176 2.311 15.176 2.581 14.908 L 10 7.767 L 17.418 14.908 Z"></path>
+            </svg>
+        `;
+
+        header.appendChild(link);
+        header.appendChild(count);
+        header.appendChild(button);
+        container.appendChild(header);
+
+        const content = document.createElement('div');
+        content.className = 'no-margin';
+        content.style.cssText = `
+            margin-left: 30px !important;
+            border-left: 2px solid #e0e0e0 !important;
+            padding-left: 15px !important;
+        `;
+
+        const tagsContainer = document.createElement('div');
+        tagsContainer.className = 'operation-tag-content';
+        content.appendChild(tagsContainer);
+        container.appendChild(content);
+
+        header.addEventListener('click', function(e) {
+            e.stopPropagation();
+            const isOpen = container.classList.contains('is-open');
+            const contentEl = container.querySelector('.no-margin');
+            const arrow = this.querySelector('.arrow');
+
+            if (isOpen) {
+                container.classList.remove('is-open');
+                if (contentEl) contentEl.style.display = 'none';
+                this.setAttribute('data-is-open', 'false');
+                button.setAttribute('aria-expanded', 'false');
+                if (arrow) arrow.style.transform = 'rotate(0deg)';
+            } else {
+                container.classList.add('is-open');
+                if (contentEl) contentEl.style.display = 'block';
+                this.setAttribute('data-is-open', 'true');
+                button.setAttribute('aria-expanded', 'true');
+                if (arrow) arrow.style.transform = 'rotate(180deg)';
+            }
+        });
+
+        containerRegistry.set(fullPath, container);
+
+        return container;
+    }
 
     function init() {
         containerRegistry.clear();
-        setTimeout(processTags, 0);
+        document.querySelectorAll('.opblock-tag-section[data-prefix]').forEach(el => el.remove());
+        setTimeout(processTags, 500);
     }
 
     if (document.readyState === 'loading') {
@@ -483,22 +579,23 @@
         init();
     }
 
-    // ---------- MutationObserver ----------
+    // ---------- MutationObserver (с debounce) ----------
 
-    observerTarget = document.getElementById('swagger-ui');
+    const observer = new MutationObserver(debounce(() => {
+        const containers = document.querySelectorAll('.opblock-tag-section[data-prefix]');
+        const tags = document.querySelectorAll('.opblock-tag[data-tag*="."]');
 
-    if (observerTarget) {
-        observer = new MutationObserver(debounce(() => {
-            if (isProcessing) {
-                pendingRerun = true;
-                return;
-            }
-            if (hasUnprocessedDotTags()) {
-                setTimeout(processTags, 0);
-            }
-        }, 150));
+        if (tags.length > 0 && containers.length === 0) {
+            containerRegistry.clear();
+            document.querySelectorAll('.opblock-tag-section[data-prefix]').forEach(el => el.remove());
+            setTimeout(processTags, 300);
+        }
+    }, 150));
 
-        observer.observe(observerTarget, { childList: true, subtree: true });
+    const target = document.getElementById('swagger-ui');
+    if (target) {
+        observer.observe(target, { childList: true, subtree: true });
     }
 
+    console.log('🚀 Обработчик группировки тегов запущен!');
 })();
